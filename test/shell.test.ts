@@ -20,7 +20,8 @@ test("runFile returns output and exit code, and passes input to stdin", () => {
 test("runFile reports a missing executable as a failure", () => {
   const missing = runFile("/does/not/exist");
   assert.equal(missing.exitCode, 1);
-  assert.match(missing.output, /ENOENT/);
+  // On Windows the program runs through cmd.exe, which starts fine and then says it in its own words
+  assert.match(missing.output, /ENOENT|cannot find the path/);
 });
 
 test("runFileAsync gives the same answers without blocking, and never rejects", async () => {
