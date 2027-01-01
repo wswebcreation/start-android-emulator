@@ -7,13 +7,14 @@ import { type RunningInfo, listRunning, restartOptions, stopEmulator } from "./a
 import { type Inspection, inspect } from "./android/inspect.ts";
 import { acceptLicenses, adbBinary, defaultSdkPath, detectSdkPath, installPackages, listInstalledPackages, listUpdates, packageFolder, sdkManagerMessages, uninstallPackage } from "./android/sdk.ts";
 import { splitUpdates, unusedPackages } from "./android/maintain.ts";
-import { DEFAULT_DEVICE, avdImage, deleteAvd, type DeviceProfile } from "./android/avd.ts";
+import { DEFAULT_DEVICE, avdImage, deleteAvd, hasSkin, installSkin, setAvdSkin, type DeviceProfile } from "./android/avd.ts";
 import { defaultTarget, namedTarget, planAndroid } from "./android/setup.ts";
 import { askNewEmulators, type NewEmulator } from "./wizard.ts";
 import { printAbout, printBanner } from "./banner.ts";
 import { type AndroidVersion, fetchVersions, resolveVersion } from "./android/versions.ts";
 import { readConfig, writeConfig } from "./config.ts";
 import { relaunchWithProxy } from "./network.ts";
+import { startGame } from "./game.ts";
 import { blocking, runPlan, showPlan, type Step } from "./plan.ts";
 import { bold, cyan, dim, fail, info, ok, settings, startSpinner, todo, warn } from "./ui.ts";
 
@@ -31,6 +32,7 @@ export const realDeps = {
   /** Where the SDK is, without looking at anything else: enough to find adb */
   findSdk: () => detectSdkPath() ?? defaultSdkPath(),
   startSpinner,
+  startGame,
   launchEmulator,
   waitForBoot,
   followLog,
@@ -40,6 +42,9 @@ export const realDeps = {
   relaunchWithProxy,
   deleteAvd,
   avdImage,
+  hasSkin,
+  installSkin,
+  setAvdSkin,
   listUpdates,
   listInstalledPackages,
   acceptLicenses,
@@ -511,6 +516,7 @@ async function start(opts: Options, state: Inspection, deps: Deps): Promise<numb
   }
 
   const running = deps.findRunning(adb, name);
+  if (opts.skin && !(await giveSkin(state.sdk, name, opts.skin, Boolean(running), deps))) return EXIT.failed;
   if (running?.booted) {
     // Someone who starts an emulator and sees nothing appear needs to know why
     const hidden = deps.listRunning(adb).find((entry) => entry.serial === running.serial)?.hidden === true;
@@ -518,11 +524,30 @@ async function start(opts: Options, state: Inspection, deps: Deps): Promise<numb
     if (hidden) info(RUNNING_HINT);
     return EXIT.ok;
   }
-  return boot(deps, state.sdk, adb, startOptions, { starting: Boolean(running), wait: opts.wait, verbose });
+  return boot(deps, state.sdk, adb, startOptions, { starting: Boolean(running), wait: opts.wait, verbose, game: opts.game });
+}
+
+/** --skin with an emulator to start: give it that device frame, for good. The skin is downloaded when the SDK does not have it. */
+async function giveSkin(sdk: string, name: string, skin: string, running: boolean, deps: Deps): Promise<boolean> {
+  if (!deps.hasSkin(sdk, skin)) {
+    try {
+      await deps.installSkin(sdk, skin);
+    } catch (e) {
+      fail(`Could not download the skin ${skin} (${(e as Error).message}). Is that the name of a device, like pixel_9?`);
+      return false;
+    }
+  }
+  if (!deps.setAvdSkin(sdk, name, skin)) {
+    fail(`Could not find the settings of ${name}, so its skin is not changed.`);
+    return false;
+  }
+  ok(`${name} has the ${skin} frame now`);
+  if (running) info("It is running: it shows the frame the next time it starts.");
+  return true;
 }
 
 /** Start the emulator (unless it is `starting` already) and wait until it has booted. */
-async function boot(deps: Deps, sdk: string, adb: string, startOptions: StartOptions, { starting = false, wait = true, verbose = false } = {}): Promise<number> {
+async function boot(deps: Deps, sdk: string, adb: string, startOptions: StartOptions, { starting = false, wait = true, verbose = false, game = true } = {}): Promise<number> {
   const { name, dns, hideWindow } = startOptions;
   const details = [dns ? `DNS ${dns}` : "", hideWindow ? "no window" : ""].filter(Boolean).join(", ");
   try {
@@ -535,17 +560,30 @@ async function boot(deps: Deps, sdk: string, adb: string, startOptions: StartOpt
     }
 
     const stopLog = launched && verbose ? deps.followLog(launched.logFile, (text) => process.stdout.write(text)) : null;
-    const stopSpinner = verbose ? () => {} : deps.startSpinner("Waiting for the emulator to boot...");
+    // Something to look at and to play while we wait, when there is a terminal for it and nobody has to press yes
+    const waiting = "Waiting for the emulator to boot...";
+    const savedBest = deps.readConfig().bestScore ?? 0;
+    const playing = game && !verbose && deps.interactive && !settings.yes ? deps.startGame(waiting, savedBest) : null;
+    const stopSpinner = verbose || playing ? () => {} : deps.startSpinner(waiting);
     let booted;
     try {
       booted = await deps.waitForBoot(adb, name, launched ?? { logFile: "", exited: null });
+    } catch (e) {
+      playing?.stop();
+      throw e;
     } finally {
       // The line of the spinner must be gone before anything else is printed
       stopSpinner();
       stopLog?.();
     }
+    const played = await playing?.finish();
     ok(`${name} is ready ${dim(`(adb: ${booted.serial})`)}`);
     if (launched && hideWindow) info(HIDDEN_HINT);
+    if (played?.played) {
+      const record = played.score > savedBest;
+      if (record) deps.writeConfig({ bestScore: played.score });
+      info(`You scored ${played.score} ${plural(played.score, "point", "points")} and jumped over ${played.cleared} ${plural(played.cleared, "rock", "rocks")} while you waited. ${record ? "A new best!" : `Your best is ${savedBest}.`}`);
+    }
     return EXIT.ok;
   } catch (e) {
     fail((e as Error).message);

@@ -16,6 +16,7 @@ Requires Node.js 24.15 or newer. Works on macOS, Linux and Windows.
 | `start-android-emulator` | Pick an emulator from the list, and start it |
 | `start-android-emulator Pixel_9_API_37_0` | Start an emulator by name |
 | `start-android-emulator Pixel_9_API_37_0 --hide-window` | Start an emulator without a window, see [below](#without-a-window) |
+| `start-android-emulator Pixel_9_API_37_0 --skin pixel_9` | Give an emulator a device frame, see [below](#a-device-frame-for-an-emulator-you-already-have) |
 | `start-android-emulator --running` | See which emulators are running, show or hide their window, or stop them, see [below](#what-is-running) |
 | `start-android-emulator --stop Pixel_9_API_37_0` | Stop a running emulator |
 | `start-android-emulator --check` | See what is set up and what is missing, and which emulators exist |
@@ -25,6 +26,12 @@ Requires Node.js 24.15 or newer. Works on macOS, Linux and Windows.
 
 It waits until the emulator has booted, remembers the one you used last, and leaves the emulator running when the command ends.
 
+### Something to do while it boots
+
+While the emulator boots, the Android robot walks along the bottom of your terminal and jumps over the rocks on its way. Press space (or arrow up) and the jumps are yours: a point for every step, ten for every rock you jump over, and back to zero when you walk into one. It goes faster the longer the boot takes. When the emulator is ready the finish flag comes in, the robot runs through it, and the game makes place for the usual line, with your score under it. Your best score is remembered.
+
+The game only shows in a terminal with a keyboard that is big enough for it. With `--no-game`, `--verbose`, `--yes`, in a script or in CI you get the plain spinner.
+
 ### Without a window
 
 ```
@@ -32,6 +39,14 @@ start-android-emulator Pixel_9_API_37_0 --hide-window
 ```
 
 The emulator runs in the background, without a window of its own (`-qt-hide-window`). Everything else works as usual, so it is what you want for tests that only talk to it through adb or Appium. When you start without options, "Hide the window" is one of the start options you can tick. The command tells you the emulator has no window and how to get it back.
+
+### A device frame for an emulator you already have
+
+```
+start-android-emulator Pixel_9_API_37_0 --skin pixel_9
+```
+
+An emulator that was created without a skin shows only its screen. `--skin` with an emulator to start gives it the frame of that device and keeps it: the skin is written into the settings of the emulator, and downloaded when it is not in the SDK yet. Then the emulator starts as usual. Nothing else of the emulator changes, its data is kept. An emulator that is running shows the frame the next time it starts. Without a name you pick the emulator from the list.
 
 ### What is running
 
@@ -126,8 +141,12 @@ Start options
   --no-dns           Use the DNS of your computer
   --hide-window      Start without a window: the emulator runs in the background, for tests that only need adb.
                      Show its window later, or stop it, with --running
+  --skin <skin>      Give the emulator this device frame, like pixel_9, and keep it. For an emulator that shows
+                     no frame around its screen. The skin is downloaded when it is not in the SDK yet
   --verbose          Show the output of the emulator while it boots
   --no-wait          Start the emulator and return, without waiting for it to boot
+  --no-game          Wait with a plain spinner. Without it the Android robot walks while the emulator boots:
+                     press space to make it jump over the rocks yourself, for points
 
 Running emulators
   --running          Show the emulators that are running, then show or hide the window of one, or stop it
@@ -167,6 +186,8 @@ Examples
     start-android-emulator --create "Test_1_API_{api}" --create "Test_2_API_{api}" --api 36 --device pixel_9 --skin pixel_10 --yes
   See what would happen without changing anything:
     start-android-emulator --create "Pixel_API_{api}" --dry-run
+  Give an emulator that shows no device frame the frame of a Pixel 9, and start it:
+    start-android-emulator Pixel_API_37_0 --skin pixel_9
   Start an emulator without a window, see what is running and stop it again:
     start-android-emulator Pixel_API_37_0 --hide-window
     start-android-emulator --running
@@ -180,7 +201,7 @@ Examples
     start-android-emulator --delete Test_1_API_37_0 --delete Test_2_API_37_0
 ```
 
-Your last emulator and your DNS choice are saved in `~/.config/start-android-emulator/config.json` (`%APPDATA%` on Windows).
+Your last emulator, your DNS choice and your best score are saved in `~/.config/start-android-emulator/config.json` (`%APPDATA%` on Windows).
 
 ## Use it from code
 

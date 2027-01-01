@@ -12,6 +12,7 @@ test("without arguments everything is off, and we wait for the boot", () => {
     debug: false,
     dns: undefined,
     wait: true,
+    game: true,
     setup: undefined,
     check: false,
     yes: false,
@@ -64,7 +65,7 @@ test("mistakes in the command are explained", () => {
   assert.throws(() => parseOptions(["--dns", "google"]), /"google" is not an IP address/);
   assert.throws(() => parseOptions(["Pixel", "--create", "A"]), /--create sets up emulators/);
   assert.throws(() => parseOptions(["--create", "a b"]), /"a b" is not a valid emulator name/);
-  assert.throws(() => parseOptions(["--skin", "pixel_10"]), /add --create/);
+  assert.throws(() => parseOptions(["--device", "pixel_9"]), /add --create/);
 });
 
 test("emulators to create can be repeated, with a device and a skin", () => {
@@ -125,4 +126,20 @@ test("--running and --stop are about what is running, not about starting or sett
     assert.throws(() => parseOptions(["--running", ...other]), /cannot be combined/, other.join(" "));
     assert.throws(() => parseOptions(["--stop", "A", ...other]), /cannot be combined/, other.join(" "));
   }
+});
+
+test("--skin without --create gives the emulator that is started a device frame, so nothing is asked", () => {
+  const o = parseOptions(["Pixel", "--skin", "pixel_9"]);
+  assert.deepEqual([o.emulator, o.skin], ["Pixel", "pixel_9"]);
+  assert.equal(hasStartOptions(o), true);
+  assert.equal(parseOptions(["--skin", "pixel_9"]).skin, "pixel_9", "the emulator is picked from the list");
+  assert.throws(() => parseOptions(["Pixel", "--skin", "../elsewhere"]), /not the name of a skin/);
+  for (const other of [["--delete", "A"], ["--stop", "A"], ["--running"], ["--update"], ["--prune"], ["--check"], ["--setup"]]) {
+    assert.throws(() => parseOptions(["--skin", "pixel_9", ...other]), /cannot be combined/, other.join(" "));
+  }
+});
+
+test("--no-game switches the game off, it is not a start option that stops the questions", () => {
+  assert.equal(parseOptions(["--no-game"]).game, false);
+  assert.equal(hasStartOptions(parseOptions(["--no-game"])), false);
 });

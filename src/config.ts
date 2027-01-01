@@ -7,6 +7,8 @@ export interface Config {
   lastEmulator?: string;
   /** false when the user does not want the DNS server override */
   dns?: false | string;
+  /** The best score in the game that is shown while an emulator boots */
+  bestScore?: number;
 }
 
 export function configFile(): string {
@@ -22,10 +24,11 @@ export function readConfig(): Config {
   try {
     const data: unknown = JSON.parse(readFileSync(configFile(), "utf8"));
     if (typeof data !== "object" || data === null) return {};
-    const { lastEmulator, dns } = data as Record<string, unknown>;
+    const { lastEmulator, dns, bestScore } = data as Record<string, unknown>;
     return {
       ...(typeof lastEmulator === "string" ? { lastEmulator } : {}),
       ...(dns === false || typeof dns === "string" ? { dns } : {}),
+      ...(typeof bestScore === "number" && Number.isFinite(bestScore) && bestScore > 0 ? { bestScore } : {}),
     };
   } catch {
     return {};

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -87,18 +87,47 @@ export const imageFromSysdir = (sysdir: string): string => sysdir.trim().replace
 
 const avdHomes = () => [process.env.ANDROID_AVD_HOME, process.env.ANDROID_USER_HOME && join(process.env.ANDROID_USER_HOME, "avd"), join(homedir(), ".android", "avd")].filter(Boolean) as string[];
 
-/** The system image an emulator uses, or null when we cannot read its configuration. */
-export function avdImage(name: string): string | null {
+/** The config.ini of an emulator, or null when it is not in any of the folders emulators are kept in. */
+export function avdConfigFile(name: string): string | null {
   for (const home of avdHomes()) {
     try {
       const ini = existsSync(join(home, `${name}.ini`)) ? readFileSync(join(home, `${name}.ini`), "utf8") : "";
-      const folder = /^path=(.+)$/m.exec(ini)?.[1]?.trim() ?? join(home, `${name}.avd`);
-      const config = readFileSync(join(folder, "config.ini"), "utf8");
-      const sysdir = /^image\.sysdir\.1=(.+)$/m.exec(config)?.[1];
-      if (sysdir) return imageFromSysdir(sysdir);
+      const file = join(/^path=(.+)$/m.exec(ini)?.[1]?.trim() ?? join(home, `${name}.avd`), "config.ini");
+      if (existsSync(file)) return file;
     } catch {
       // not in this folder
     }
   }
   return null;
+}
+
+/** The system image an emulator uses, or null when we cannot read its configuration. */
+export function avdImage(name: string): string | null {
+  try {
+    const file = avdConfigFile(name);
+    const sysdir = file && /^image\.sysdir\.1=(.+)$/m.exec(readFileSync(file, "utf8"))?.[1];
+    return sysdir ? imageFromSysdir(sysdir) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The lines of a config.ini with these settings in it: a setting that is there gets the new value, the others are added at the end. */
+export function withSettings(config: string, values: Record<string, string>): string {
+  const eol = config.includes("\r\n") ? "\r\n" : "\n";
+  const lines = config.split(/\r?\n/);
+  while (lines.at(-1) === "") lines.pop();
+  const kept = lines.filter((line) => !Object.hasOwn(values, line.split("=")[0]!.trim()));
+  return [...kept, ...Object.entries(values).map(([key, value]) => `${key}=${value}`), ""].join(eol);
+}
+
+/**
+ * Give an existing emulator a device frame: the same lines Android Studio writes into its config.ini. The skin must be
+ * in <sdk>/skins (see installSkin). Nothing else of the emulator changes. False when the emulator is not found.
+ */
+export function setAvdSkin(sdk: string, name: string, skin: string): boolean {
+  const file = avdConfigFile(name);
+  if (!file) return false;
+  writeFileSync(file, withSettings(readFileSync(file, "utf8"), { "skin.name": skin, "skin.path": join(sdk, "skins", skin), "skin.dynamic": "yes", showDeviceFrame: "yes" }));
+  return true;
 }

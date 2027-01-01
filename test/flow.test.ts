@@ -41,11 +41,15 @@ function fakeDeps(overrides: Partial<Deps> = {}): Partial<Deps> {
     findRunning: spy("findRunning", () => null),
     listRunning: spy("listRunning", () => [] as RunningInfo[]),
     stopEmulator: spy("stopEmulator", async () => true),
+    hasSkin: spy("hasSkin", () => true),
+    installSkin: spy("installSkin", async () => {}),
+    setAvdSkin: spy("setAvdSkin", () => true),
     findSdk: () => "/sdk",
     launchEmulator: spy("launchEmulator", () => ({ child: {} as never, logFile: "/tmp/x.log", exited: null })),
     waitForBoot: spy("waitForBoot", async () => ({ serial: "emulator-5554", booted: true })),
     followLog: spy("followLog", () => () => {}),
     startSpinner: spy("startSpinner", () => () => {}),
+    startGame: spy("startGame", () => null),
     adbBinary: spy("adbBinary", () => "/sdk/platform-tools/adb"),
     readConfig: spy("readConfig", () => ({})),
     writeConfig: spy("writeConfig", () => {}),
@@ -432,6 +436,92 @@ test("an emulator that already runs without a window says so, you would look for
   const deps = fakeDeps({ findRunning: () => ({ serial: "emulator-5554", booted: true }), listRunning: () => [hiddenOne] });
   assert.equal(await main(["Pixel_8"], deps), EXIT.ok);
   assert.match(text(), /Pixel_8 is already running without a window \(adb: emulator-5554\)[\s\S]*--running/);
+  assert.equal(calls.launchEmulator, undefined);
+});
+
+// ─── the game while the emulator boots ──────────────────────────────────────
+
+/** A game that was played (or not) when the boot is done. */
+const fakeGame = (result: { played: boolean; score: number; cleared: number }) => ({ finish: spy("finish", async () => result), stop: spy("stopGame", () => {}) });
+
+test("while the emulator boots the game is shown instead of the spinner, with the saved best score", async () => {
+  const game = fakeGame({ played: false, score: 0, cleared: 0 });
+  const deps = fakeDeps({ startGame: spy("startGame", () => game), readConfig: () => ({ bestScore: 120 }) });
+  assert.equal(await main(["Pixel_8"], deps), EXIT.ok);
+  assert.deepEqual(calls.startGame, [["Waiting for the emulator to boot...", 120]]);
+  assert.equal(calls.startSpinner!.some((c) => /boot/.test(String(c[0]))), false, "not both");
+  assert.equal(calls.finish!.length, 1);
+  assert.doesNotMatch(text(), /You scored/, "nobody played, so there is nothing to tell");
+  assert.equal(calls.writeConfig!.some((c) => "bestScore" in (c[0] as object)), false);
+});
+
+test("a new best score is saved and celebrated, a lower one is not", async () => {
+  const deps = (score: number) => fakeDeps({ startGame: () => fakeGame({ played: true, score, cleared: 1 }), readConfig: () => ({ bestScore: 120 }) });
+  await main(["Pixel_8"], deps(150));
+  assert.match(text(), /Pixel_8 is ready[\s\S]*You scored 150 points and jumped over 1 rock while you waited\. A new best!/);
+  assert.deepEqual(calls.writeConfig!.at(-1), [{ bestScore: 150 }]);
+
+  output = [];
+  delete calls.writeConfig;
+  await main(["Pixel_8"], deps(80));
+  assert.match(text(), /You scored 80 points and jumped over 1 rock while you waited\. Your best is 120\./);
+  assert.equal(calls.writeConfig!.some((c) => "bestScore" in (c[0] as object)), false);
+});
+
+test("the plain spinner stays with --no-game, --yes, --verbose, without a terminal, and when the game does not fit", async () => {
+  for (const [args, overrides] of [[["Pixel_8", "--no-game"], {}], [["Pixel_8", "--yes"], {}], [["Pixel_8", "--verbose"], {}], [["Pixel_8"], { interactive: false }]] as [string[], Partial<Deps>][]) {
+    delete calls.startGame;
+    await main(args, fakeDeps(overrides));
+    assert.equal(calls.startGame, undefined, args.join(" "));
+  }
+  delete calls.startSpinner;
+  await main(["Pixel_8"], fakeDeps());
+  assert.equal(calls.startGame!.length, 1, "asked, and it said no (null)");
+  assert.ok(calls.startSpinner!.some((c) => /boot/.test(String(c[0]))));
+});
+
+test("an emulator that fails to boot takes the game off the screen before the error", async () => {
+  const game = fakeGame({ played: true, score: 5, cleared: 0 });
+  const deps = fakeDeps({ startGame: () => game, waitForBoot: async () => { throw new Error("The emulator stopped before it was ready"); } });
+  assert.equal(await main(["Pixel_8"], deps), EXIT.failed);
+  assert.equal(calls.stopGame!.length, 1);
+  assert.equal(calls.finish, undefined);
+  assert.match(text(), /stopped before it was ready/);
+});
+
+// ─── --skin for an emulator that exists ─────────────────────────────────────
+
+test("--skin gives the emulator that is started a device frame, and then starts it", async () => {
+  assert.equal(await main(["Pixel_8", "--skin", "pixel_9"], fakeDeps()), EXIT.ok);
+  assert.deepEqual(calls.setAvdSkin, [["/sdk", "Pixel_8", "pixel_9"]]);
+  assert.equal(calls.installSkin, undefined, "the skin is in the SDK already");
+  assert.equal(calls.checkbox, undefined, "an option was given, so nothing is asked");
+  assert.match(text(), /Pixel_8 has the pixel_9 frame now[\s\S]*Launching Pixel_8[\s\S]*Pixel_8 is ready/);
+  assert.equal(calls.fetchVersions, undefined, "this is not the setup");
+});
+
+test("--skin downloads a skin the SDK does not have, and stops when that fails", async () => {
+  assert.equal(await main(["Pixel_8", "--skin", "pixel_10"], fakeDeps({ hasSkin: () => false })), EXIT.ok);
+  assert.deepEqual(calls.installSkin, [["/sdk", "pixel_10"]]);
+  assert.equal(calls.setAvdSkin!.length, 1);
+
+  for (const key of ["setAvdSkin", "launchEmulator"]) delete calls[key];
+  const installSkin = async () => { throw new Error("HTTP 404"); };
+  assert.equal(await main(["Pixel_8", "--skin", "nope"], fakeDeps({ hasSkin: () => false, installSkin })), EXIT.failed);
+  assert.match(text(), /Could not download the skin nope \(HTTP 404\)/);
+  assert.equal(calls.setAvdSkin, undefined);
+  assert.equal(calls.launchEmulator, undefined);
+});
+
+test("--skin on a running emulator says it shows the frame the next time it starts", async () => {
+  assert.equal(await main(["Pixel_8", "--skin", "pixel_9"], fakeDeps({ findRunning: () => ({ serial: "emulator-5554", booted: true }) })), EXIT.ok);
+  assert.match(text(), /has the pixel_9 frame now[\s\S]*the next time it starts[\s\S]*already running/);
+  assert.equal(calls.launchEmulator, undefined);
+});
+
+test("--skin fails when the settings of the emulator are not found", async () => {
+  assert.equal(await main(["Pixel_8", "--skin", "pixel_9"], fakeDeps({ setAvdSkin: () => false })), EXIT.failed);
+  assert.match(text(), /Could not find the settings of Pixel_8/);
   assert.equal(calls.launchEmulator, undefined);
 });
 

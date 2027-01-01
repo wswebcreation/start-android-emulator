@@ -44,6 +44,15 @@ test("a key set to undefined is forgotten", () => {
   assert.equal(JSON.parse(readFileSync(configFile(), "utf8")).dns, undefined);
 });
 
+test("the best score of the game is remembered, as long as it is a score", () => {
+  writeConfig({ bestScore: 230 });
+  assert.equal(readConfig().bestScore, 230);
+  for (const bestScore of ['"230"', "-5", "0", "null"]) {
+    writeFileSync(configFile(), `{"bestScore": ${bestScore}}`);
+    assert.equal(readConfig().bestScore, undefined, bestScore);
+  }
+});
+
 test("a broken or unexpected file is the same as an empty one", () => {
   mkdirSync(dirname(configFile()), { recursive: true });
   for (const content of ["{not json", "42", "null", '{"lastEmulator": 5, "dns": true, "other": 1}']) {

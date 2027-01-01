@@ -15,6 +15,8 @@ export interface Options {
   dns?: string | false;
   /** Wait until the emulator has booted. --no-wait starts it and returns. */
   wait: boolean;
+  /** Show the game while the emulator boots. --no-game shows the plain spinner. */
+  game: boolean;
   /** true for --setup (always show the setup plan), false for --no-setup (never offer it), undefined to offer it when something is missing */
   setup?: boolean;
   /** Only show what is there and what is missing */
@@ -38,7 +40,7 @@ export interface Options {
   prune: boolean;
   /** The hardware profile of avdmanager for the emulators to create, like pixel_9 */
   device?: string;
-  /** The device frame for the emulators to create, like pixel_10 (default: the same as the device) */
+  /** The device frame, like pixel_10: for the emulators to create (default: the same as the device), or to give to the emulator that is started */
   skin?: string;
   help: boolean;
   version: boolean;
@@ -58,8 +60,12 @@ Start options
   --no-dns           Use the DNS of your computer
   --hide-window      Start without a window: the emulator runs in the background, for tests that only need adb.
                      Show its window later, or stop it, with --running
+  --skin <skin>      Give the emulator this device frame, like pixel_9, and keep it. For an emulator that shows
+                     no frame around its screen. The skin is downloaded when it is not in the SDK yet
   --verbose          Show the output of the emulator while it boots
   --no-wait          Start the emulator and return, without waiting for it to boot
+  --no-game          Wait with a plain spinner. Without it the Android robot walks while the emulator boots:
+                     press space to make it jump over the rocks yourself, for points
 
 Running emulators
   --running          Show the emulators that are running, then show or hide the window of one, or stop it
@@ -99,6 +105,8 @@ Examples
     start-android-emulator --create "Test_1_API_{api}" --create "Test_2_API_{api}" --api 36 --device pixel_9 --skin pixel_10 --yes
   See what would happen without changing anything:
     start-android-emulator --create "Pixel_API_{api}" --dry-run
+  Give an emulator that shows no device frame the frame of a Pixel 9, and start it:
+    start-android-emulator Pixel_API_37_0 --skin pixel_9
   Start an emulator without a window, see what is running and stop it again:
     start-android-emulator Pixel_API_37_0 --hide-window
     start-android-emulator --running
@@ -135,6 +143,7 @@ export function parseOptions(argv: string[]): Options {
         debug: { type: "boolean" },
         dns: { type: "string" },
         wait: { type: "boolean" },
+        game: { type: "boolean" },
         setup: { type: "boolean" },
         check: { type: "boolean" },
         yes: { type: "boolean", short: "y" },
@@ -181,7 +190,10 @@ export function parseOptions(argv: string[]): Options {
     throw new UsageError("--running and --stop are about the emulators that are running, they cannot be combined with an emulator to start or with the setup options.");
   if (values.running && stop.length > 0) throw new UsageError("Use either --running or --stop, not both.");
   if (positionals[0] && create.length > 0) throw new UsageError("--create sets up emulators, it does not start one. Start them afterwards with their name.");
-  if ((values.device || values.skin) && create.length === 0) throw new UsageError("--device and --skin are for the emulators you create, add --create <name>.");
+  if (values.device && create.length === 0) throw new UsageError("--device is for the emulators you create, add --create <name>.");
+  if (values.skin !== undefined && !/^[\w.-]+$/.test(values.skin)) throw new UsageError(`"${values.skin}" is not the name of a skin, use for example --skin pixel_9`);
+  if (values.skin && create.length === 0 && (del.length > 0 || stop.length > 0 || values.running || values.update || values.prune || values.check || values.setup))
+    throw new UsageError("--skin is for the emulators you create or the emulator you start, it cannot be combined with the other commands.");
 
   return {
     emulator: positionals[0],
@@ -192,6 +204,7 @@ export function parseOptions(argv: string[]): Options {
     debug: values.debug ?? false,
     dns: noDns ? false : values.dns,
     wait: values.wait ?? true,
+    game: values.game ?? true,
     setup: values.setup,
     check: values.check ?? false,
     yes: values.yes ?? false,
@@ -211,4 +224,4 @@ export function parseOptions(argv: string[]): Options {
 }
 
 /** Any option about how to start: when one is given the user knows what they want, so we do not ask. */
-export const hasStartOptions = (o: Options) => o.wipeData || o.coldBoot || o.hideWindow || o.verbose || o.dns !== undefined;
+export const hasStartOptions = (o: Options) => o.wipeData || o.coldBoot || o.hideWindow || Boolean(o.skin) || o.verbose || o.dns !== undefined;

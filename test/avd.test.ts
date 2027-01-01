@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, mock, test } from "node:test";
@@ -106,4 +106,43 @@ test("deleteAvd deletes the emulator by name, and fails clearly without avdmanag
   const [, args] = runFile.mock.calls[0]!.arguments as RunFileArgs;
   assert.deepEqual(args, ["delete", "avd", "-n", "Workshop_1"]);
   assert.equal((await avd.deleteAvd(join(sdk, "nothing"), "/jdk", "Workshop_1")).exitCode, 1);
+});
+
+// ─── a device frame for an emulator that exists ─────────────────────────────
+
+test("settings are changed where they are and added where they are not, and the line ends are kept", () => {
+  assert.equal(avd.withSettings("a=1\nskin.name=old\nb=2\n", { "skin.name": "pixel_9", "skin.dynamic": "yes" }), "a=1\nb=2\nskin.name=pixel_9\nskin.dynamic=yes\n");
+  assert.equal(avd.withSettings("a=1\r\nb = 2\r\n", { b: "3" }), "a=1\r\nb=3\r\n");
+  assert.equal(avd.withSettings("a=1", { b: "2" }), "a=1\nb=2\n");
+});
+
+test("setAvdSkin writes the skin into the config.ini of the emulator, also when it is kept somewhere else", () => {
+  const home = join(root, "skin-home");
+  const saved = process.env.ANDROID_AVD_HOME;
+  process.env.ANDROID_AVD_HOME = home;
+  try {
+    const here = join(home, "Here.avd", "config.ini");
+    mkdirSync(join(here, ".."), { recursive: true });
+    writeFileSync(here, "hw.device.name=pixel_9\nshowDeviceFrame=no\nimage.sysdir.1=system-images/android-37.0/google_apis/arm64-v8a/\n");
+    assert.equal(avd.avdConfigFile("Here"), here);
+    assert.equal(avd.setAvdSkin("/sdk", "Here", "pixel_9"), true);
+    assert.equal(readFileSync(here, "utf8"), [
+      "hw.device.name=pixel_9", "image.sysdir.1=system-images/android-37.0/google_apis/arm64-v8a/",
+      "skin.name=pixel_9", `skin.path=${join("/sdk", "skins", "pixel_9")}`, "skin.dynamic=yes", "showDeviceFrame=yes", "",
+    ].join("\n"));
+    assert.equal(avd.avdImage("Here"), "system-images;android-37.0;google_apis;arm64-v8a", "the rest is still there");
+
+    const elsewhere = join(root, "moved", "config.ini");
+    mkdirSync(join(elsewhere, ".."), { recursive: true });
+    writeFileSync(elsewhere, "skin.name=pixel_4\n");
+    writeFileSync(join(home, "Moved.ini"), `avd.ini.encoding=UTF-8\npath=${join(root, "moved")}\n`);
+    assert.equal(avd.setAvdSkin("/sdk", "Moved", "pixel_10"), true);
+    assert.match(readFileSync(elsewhere, "utf8"), /^skin\.name=pixel_10$/m);
+
+    assert.equal(avd.avdConfigFile("Nope"), null);
+    assert.equal(avd.setAvdSkin("/sdk", "Nope", "pixel_9"), false);
+  } finally {
+    if (saved === undefined) delete process.env.ANDROID_AVD_HOME;
+    else process.env.ANDROID_AVD_HOME = saved;
+  }
 });
