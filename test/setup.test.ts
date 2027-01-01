@@ -201,7 +201,7 @@ test("a failing license or package install is reported", async () => {
   const packages = planAndroid(state, defaultTarget(v37)).find((s) => s.id === "packages")!;
   installPackages.mock.mockImplementation(() => false);
   assert.equal(await packages.apply(), false);
-  assert.match(output.join("\n"), /We asked sdkmanager for: .*Environment: /s);
+  assert.match(output.join("\n"), /We asked for: .*Environment: /s);
   acceptLicenses.mock.mockImplementation(() => false);
   assert.equal(await packages.apply(), false);
   assert.match(output.join("\n"), /Accepting the Android SDK licenses failed/);

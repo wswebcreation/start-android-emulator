@@ -58,6 +58,26 @@ export function sdkTool(sdk: string, name: string): string | null {
   return existsSync(file) ? file : null;
 }
 
+/**
+ * The Android CLI (`android`), or null when the command-line tools are older than 24 or not installed. It replaces
+ * sdkmanager, which is deprecated since 24 and says so on every run. It is a program of its own, not a Java program.
+ */
+export function androidCli(sdk: string): string | null {
+  const file = join(sdk, "cmdline-tools", "latest", "bin", exe("android"));
+  return existsSync(file) ? file : null;
+}
+
+/**
+ * How to run something on the SDK packages: with `android sdk` when it is there, with sdkmanager when not.
+ * Null when neither is installed. The package ids are the same for both, "platforms;android-37.0".
+ */
+function packageTool(sdk: string, viaCli: string[], viaSdkManager: string[]): { file: string; args: string[] } | null {
+  const cli = androidCli(sdk);
+  if (cli) return { file: cli, args: [`--sdk=${sdk}`, "sdk", ...viaCli] };
+  const sdkmanager = sdkTool(sdk, "sdkmanager");
+  return sdkmanager ? { file: sdkmanager, args: [`--sdk_root=${sdk}`, ...viaSdkManager] } : null;
+}
+
 /** The emulator program, or null when the emulator package is not installed. */
 export function emulatorBinary(sdk: string): string | null {
   const file = join(sdk, "emulator", exe("emulator"));
@@ -91,11 +111,11 @@ export function packageColumns(line: string): string[] {
   return [id.replaceAll("/", ";"), ...rest];
 }
 
-/** The package ids that are installed (like "emulator"), or null when sdkmanager is missing or fails. */
+/** The package ids that are installed (like "emulator"), or null when the command-line tools are missing or fail. */
 export async function listInstalledPackages(sdk: string, jdk: string): Promise<Set<string> | null> {
-  const sdkmanager = sdkTool(sdk, "sdkmanager");
-  if (!sdkmanager) return null;
-  const { output, exitCode } = await runFileAsync(sdkmanager, [`--sdk_root=${sdk}`, "--list_installed"], { env: toolEnv(sdk, jdk) });
+  const tool = packageTool(sdk, ["list"], ["--list_installed"]);
+  if (!tool) return null;
+  const { output, exitCode } = await runFileAsync(tool.file, tool.args, { env: toolEnv(sdk, jdk) });
   if (exitCode !== 0) return null;
   const installed = new Set<string>();
   for (const line of output.split("\n")) {
@@ -105,7 +125,9 @@ export async function listInstalledPackages(sdk: string, jdk: string): Promise<S
   return installed;
 }
 
+/** Accept the licenses of the SDK. Only sdkmanager asks: the Android CLI accepts them itself when it installs. */
 export function acceptLicenses(sdk: string, jdk: string): boolean {
+  if (androidCli(sdk)) return true;
   const sdkmanager = sdkTool(sdk, "sdkmanager");
   if (!sdkmanager) return false;
   return runFile(sdkmanager, [`--sdk_root=${sdk}`, ...sdkManagerProxyArgs(), "--licenses"], {
@@ -115,9 +137,11 @@ export function acceptLicenses(sdk: string, jdk: string): boolean {
 }
 
 export function installPackages(sdk: string, jdk: string, packages: string[]): boolean {
-  const sdkmanager = sdkTool(sdk, "sdkmanager");
-  if (!sdkmanager) return false;
-  return runFile(sdkmanager, [`--sdk_root=${sdk}`, ...sdkManagerProxyArgs(), "--install", ...packages], {
+  // The Android CLI reads the proxy from HTTPS_PROXY itself, sdkmanager needs it as options. A package that is
+  // installed already is updated to its newest version by both.
+  const tool = packageTool(sdk, ["install", ...packages], [...sdkManagerProxyArgs(), "--install", ...packages]);
+  if (!tool) return false;
+  return runFile(tool.file, tool.args, {
     env: toolEnv(sdk, jdk),
     inherit: true,
   }).exitCode === 0;
@@ -145,9 +169,9 @@ export interface PackageUpdate {
 }
 
 /**
- * The packages with a newer version, from `sdkmanager --list`. Up to cmdline-tools 20 they are in a part of their own,
- * "Available Updates". From version 23 on that part is gone: the newer version is behind an arrow in the list of
- * installed packages, "emulator  37.2.13  ->  37.3.10  Android Emulator".
+ * The packages with a newer version, from `sdkmanager --list` or `android sdk list`. Up to cmdline-tools 20 they are in
+ * a part of their own, "Available Updates". From version 23 on, and in the Android CLI, that part is gone: the newer
+ * version is behind an arrow in the list of installed packages, "emulator  37.2.13  ->  37.3.10  Android Emulator".
  */
 export function parseUpdates(output: string): PackageUpdate[] {
   const updates = new Map<string, PackageUpdate>();
@@ -164,11 +188,11 @@ export function parseUpdates(output: string): PackageUpdate[] {
   return [...updates.values()];
 }
 
-/** The packages that have a newer version, or null when sdkmanager is missing or fails (offline). */
+/** The packages that have a newer version, or null when the command-line tools are missing or fail (offline). */
 export async function listUpdates(sdk: string, jdk: string): Promise<PackageUpdate[] | null> {
-  const sdkmanager = sdkTool(sdk, "sdkmanager");
-  if (!sdkmanager) return null;
-  const { output, exitCode } = await runFileAsync(sdkmanager, [`--sdk_root=${sdk}`, ...sdkManagerProxyArgs(), "--list"], { env: toolEnv(sdk, jdk) });
+  const tool = packageTool(sdk, ["list"], [...sdkManagerProxyArgs(), "--list"]);
+  if (!tool) return null;
+  const { output, exitCode } = await runFileAsync(tool.file, tool.args, { env: toolEnv(sdk, jdk) });
   return exitCode === 0 ? parseUpdates(output) : null;
 }
 
@@ -177,9 +201,9 @@ export const packageFolder = (sdk: string, id: string) => join(sdk, ...id.split(
 
 /** Uninstall one package. The output is kept: sdkmanager says little when it fails, and a progress bar would hide it. */
 export async function uninstallPackage(sdk: string, jdk: string, id: string): Promise<RunResult> {
-  const sdkmanager = sdkTool(sdk, "sdkmanager");
-  if (!sdkmanager) return { output: "sdkmanager was not found, the command-line tools are not installed", exitCode: 1 };
-  return runFileAsync(sdkmanager, [`--sdk_root=${sdk}`, "--verbose", "--uninstall", id], { env: toolEnv(sdk, jdk) });
+  const tool = packageTool(sdk, ["remove", id], ["--verbose", "--uninstall", id]);
+  if (!tool) return { output: "The command-line tools are not installed", exitCode: 1 };
+  return runFileAsync(tool.file, tool.args, { env: toolEnv(sdk, jdk) });
 }
 
 /** What sdkmanager said, without the progress bar and the list of everything that is installed. */

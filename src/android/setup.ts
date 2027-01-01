@@ -184,18 +184,18 @@ async function installPackagesStep(ctx: Context, missing: string[]): Promise<boo
     return false;
   }
   if (installPackages(ctx.sdk, ctx.java.home, missing)) {
-    // sdkmanager exits 0 when it does not know a package, so the exit code is not proof: look at what is installed now
+    // Both sdkmanager and the Android CLI exit with 0 when they do not know a package, so the exit code is not proof: look at what is installed now
     const installed = await listInstalledPackages(ctx.sdk, ctx.java.home);
     if (!installed) {
-      fail("sdkmanager finished, but we could not check which packages are installed, see the output above");
+      fail("The install finished, but we could not check which packages are installed, see the output above");
       info(`We wanted: ${missing.join(", ")}`);
       failureDetails(ctx);
       return false;
     }
     const stillMissing = missing.filter((p) => !installed.has(p));
     if (stillMissing.length > 0) {
-      fail(`sdkmanager finished, but these packages are not installed: ${stillMissing.join(", ")}. See the output above.`);
-      info(`We asked sdkmanager for: ${missing.join(", ")}`);
+      fail(`The install finished, but these packages are not installed: ${stillMissing.join(", ")}. See the output above.`);
+      info(`We asked for: ${missing.join(", ")}`);
       failureDetails(ctx);
       return false;
     }
@@ -203,7 +203,7 @@ async function installPackagesStep(ctx: Context, missing: string[]): Promise<boo
     return true;
   }
   fail("Installing the SDK packages failed, see the output above");
-  info(`We asked sdkmanager for: ${missing.join(", ")}`);
+  info(`We asked for: ${missing.join(", ")}`);
   failureDetails(ctx);
   return false;
 }

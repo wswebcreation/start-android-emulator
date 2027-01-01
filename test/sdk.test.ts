@@ -210,6 +210,76 @@ test("the SDK manager gets the proxy from the environment as options", skipOnWin
   assert.deepEqual(runFile.mock.calls[1]!.arguments[1], [`--sdk_root=${dir}`, ...proxy, "--licenses"]);
 });
 
+// ─── the Android CLI, which replaces sdkmanager from the command-line tools 24 on ───
+
+/** An SDK with the command-line tools 24: sdkmanager is still there, and so is `android`. */
+const cliSdk = (name: string) => {
+  const dir = fakeSdk(name);
+  return { dir, cli: touch(join(dir, "cmdline-tools", "latest", "bin", "android")) };
+};
+
+// What `android sdk list` printed on the author's Mac, with one package made older
+const ANDROID_SDK_LIST = `Installed packages:
+  build-tools/37.0.0                                               37.0.0                 Android SDK Build-Tools 37             
+  cmdline-tools/latest                                             24.0.0                 Android SDK Command-line Tools (latest)
+  emulator                                                         37.3.10                Android Emulator                       
+  platform-tools                                                   37.0.1   ->        37.0.3  Android SDK Platform-Tools
+  platforms/android-37.0                                           2.0.0                  Android SDK Platform 37.0              
+  system-images/android-37.0/google_apis/arm64-v8a                 8.0.0                  Google APIs ARM 64 v8a System Image    
+`;
+
+test("androidCli finds the Android CLI next to sdkmanager, or null with older command-line tools", skipOnWindows, () => {
+  const { dir, cli } = cliSdk("cli-sdk");
+  assert.equal(sdk.androidCli(dir), cli);
+  assert.equal(sdk.androidCli(fakeSdk("old-tools-sdk")), null);
+});
+
+test("with the Android CLI the installed packages and the updates come from android sdk list, not from sdkmanager", skipOnWindows, async () => {
+  const { dir, cli } = cliSdk("cli-list-sdk");
+  runFile.mock.mockImplementation(() => result(ANDROID_SDK_LIST));
+  assert.deepEqual([...(await sdk.listInstalledPackages(dir, "/jdk"))!], [
+    "build-tools;37.0.0", "cmdline-tools;latest", "emulator", "platform-tools", "platforms;android-37.0", "system-images;android-37.0;google_apis;arm64-v8a",
+  ]);
+  assert.deepEqual(await sdk.listUpdates(dir, "/jdk"), [{ id: "platform-tools", installed: "37.0.1", available: "37.0.3" }]);
+  for (const call of runFile.mock.calls) assert.deepEqual(call.arguments.slice(0, 2), [cli, [`--sdk=${dir}`, "sdk", "list"]]);
+
+  runFile.mock.mockImplementation(() => result("Installed packages:\n  (no installed packages)\n"));
+  assert.deepEqual([...(await sdk.listInstalledPackages(dir, "/jdk"))!], []);
+  runFile.mock.mockImplementation(() => result("boom", 1));
+  assert.equal(await sdk.listInstalledPackages(dir, "/jdk"), null);
+  assert.equal(await sdk.listUpdates(dir, "/jdk"), null);
+});
+
+test("with the Android CLI packages are installed and removed through it, and the proxy is left to it", skipOnWindows, async () => {
+  const { dir, cli } = cliSdk("cli-install-sdk");
+  process.env.HTTPS_PROXY = "http://proxy.company.com:8080";
+  runFile.mock.mockImplementation(() => result());
+  assert.equal(sdk.installPackages(dir, "/jdk", ["emulator", "platforms;android-37.0"]), true);
+  const [file, args, options] = runFile.mock.calls[0]!.arguments as RunFileArgs;
+  assert.equal(file, cli);
+  assert.deepEqual(args, [`--sdk=${dir}`, "sdk", "install", "emulator", "platforms;android-37.0"], "no proxy options, it reads HTTPS_PROXY itself");
+  assert.equal(options.inherit, true);
+  delete process.env.HTTPS_PROXY;
+
+  assert.deepEqual(await sdk.uninstallPackage(dir, "/jdk", "sources;android-35"), result());
+  assert.deepEqual(runFile.mock.calls[1]!.arguments.slice(0, 2), [cli, [`--sdk=${dir}`, "sdk", "remove", "sources;android-35"]]);
+  runFile.mock.mockImplementation(() => result("None of the specified packages were found.", 1));
+  assert.equal((await sdk.uninstallPackage(dir, "/jdk", "nope")).exitCode, 1);
+});
+
+test("with the Android CLI there are no licenses to accept first, it does that when it installs", skipOnWindows, () => {
+  const { dir } = cliSdk("cli-licence-sdk");
+  assert.equal(sdk.acceptLicenses(dir, "/jdk"), true);
+  assert.equal(runFile.mock.callCount(), 0);
+});
+
+test("without the Android CLI packages are still removed with sdkmanager", skipOnWindows, async () => {
+  const dir = fakeSdk("old-remove-sdk");
+  await sdk.uninstallPackage(dir, "/jdk", "sources;android-35");
+  assert.deepEqual(runFile.mock.calls[0]!.arguments[1], [`--sdk_root=${dir}`, "--verbose", "--uninstall", "sources;android-35"]);
+  assert.equal((await sdk.uninstallPackage(join(root, "no-tools"), "/jdk", "x")).exitCode, 1);
+});
+
 test("androidEnvGaps lists what the terminal is missing", skipOnWindows, () => {
   run.mock.mockImplementation(() => null);
   assert.deepEqual(sdk.androidEnvGaps(), { vars: ["ANDROID_HOME", "JAVA_HOME"], pathMissing: true });

@@ -253,7 +253,7 @@ async function pruneSdk(opts: Options, state: Inspection, deps: Deps, used: stri
     fail(`Removing ${id} failed`);
     for (const line of sdkManagerMessages(output)) info(line);
     const folder = packageFolder(state.sdk, id);
-    if (existsSync(join(folder, ".installer"))) info(`An earlier install of this package was never finished, so sdkmanager will not remove it. Delete the folder yourself: ${folder}`);
+    if (existsSync(join(folder, ".installer"))) info(`An earlier install of this package was never finished, so it cannot be removed for you. Delete the folder yourself: ${folder}`);
   }
   if (failed.length > 0) return EXIT.failed;
   return EXIT.ok;
