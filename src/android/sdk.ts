@@ -144,20 +144,24 @@ export interface PackageUpdate {
   available: string;
 }
 
-/** The "Available Updates" part of `sdkmanager --list`. */
+/**
+ * The packages with a newer version, from `sdkmanager --list`. Up to cmdline-tools 20 they are in a part of their own,
+ * "Available Updates". From version 23 on that part is gone: the newer version is behind an arrow in the list of
+ * installed packages, "emulator  37.2.13  ->  37.3.10  Android Emulator".
+ */
 export function parseUpdates(output: string): PackageUpdate[] {
-  const updates: PackageUpdate[] = [];
+  const updates = new Map<string, PackageUpdate>();
   let inSection = false;
   for (const line of output.replace(/\r/g, "\n").split("\n")) {
     if (/^\s*Available Updates:/i.test(line)) {
       inSection = true;
       continue;
     }
-    if (!inSection) continue;
-    const [id = "", installed = "", available = ""] = packageColumns(line);
-    if (PACKAGE_ID.test(id) && id !== "ID" && available) updates.push({ id, installed, available });
+    const [id = "", installed = "", ...rest] = packageColumns(line);
+    const available = rest[0] === "->" ? rest[1] : inSection ? rest[0] : undefined;
+    if (PACKAGE_ID.test(id) && id !== "ID" && available) updates.set(id, { id, installed, available });
   }
-  return updates;
+  return [...updates.values()];
 }
 
 /** The packages that have a newer version, or null when sdkmanager is missing or fails (offline). */

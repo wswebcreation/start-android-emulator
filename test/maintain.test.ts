@@ -60,6 +60,29 @@ test("updates are also read when the columns are separated by spaces and the ids
   ]);
 });
 
+test("updates are read from the arrows in the installed packages, the way sdkmanager 23 shows them", () => {
+  // Copied from cmdline-tools 23: there is no "Available Updates" part any more
+  const output = [
+    "Loading package information...",
+    "Installed packages:",
+    "  build-tools/37.0.0                                                                      37.0.0                                  Android SDK Build-Tools 37                                                      ",
+    "  cmdline-tools/latest                                                                    23.0.0               ->        24.0.0   Android SDK Command-line Tools (latest)                                         ",
+    "  emulator                                                                                37.2.13              ->        37.3.10  Android Emulator                                                                ",
+    "  platforms/android-37.0                                                                  2.0.0                                   Android SDK Platform 37.0                                                       ",
+    "  system-images/android-35/google_apis_playstore/arm64-v8a                                9.0.0                                   Google Play ARM 64 v8a System Image                                             ",
+    "  system-images/android-37.0/google_apis/arm64-v8a                                        6.0.0                ->        8.0.0    Google APIs ARM 64 v8a System Image                                             ",
+    "Available packages:",
+    "  add-ons/addon-google_apis-google-10                                                     2.0.0                                   Google APIs                                                                     ",
+    "  emulator                                                                                37.3.10                                 Android Emulator                                                                ",
+    "",
+  ].join("\n");
+  assert.deepEqual(parseUpdates(output), [
+    { id: "cmdline-tools;latest", installed: "23.0.0", available: "24.0.0" },
+    { id: "emulator", installed: "37.2.13", available: "37.3.10" },
+    { id: IMG37, installed: "6.0.0", available: "8.0.0" },
+  ]);
+});
+
 test("newer system images no emulator uses are not worth the download", () => {
   const updates = [
     { id: "platform-tools", installed: "1", available: "2" },
