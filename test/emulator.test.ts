@@ -74,6 +74,18 @@ test("findRunning falls back to the console while the system property is not the
   assert.deepEqual(emulator.findRunning("adb", "Pixel_9_API_37_0"), { serial: "emulator-5554", booted: false });
 });
 
+test("an emulator with Android 11 or older is found too: it keeps its name in another property", async () => {
+  runFile.mock.mockImplementation((_file, args = []) => {
+    if (args[0] === "devices") return result("List of devices attached\nemulator-5556\tdevice\n");
+    if (args.includes("ro.kernel.qemu.avd_name")) return result("Android_11_API_30\n");
+    if (args.includes("sys.boot_completed")) return result("1\n");
+    return result();
+  });
+  assert.deepEqual(emulator.findRunning("adb", "Android_11_API_30"), { serial: "emulator-5556", booted: true });
+  assert.deepEqual(await emulator.findRunningAsync("adb", "Android_11_API_30"), { serial: "emulator-5556", booted: true });
+  assert.deepEqual(await emulator.waitForBoot("adb", "Android_11_API_30", { logFile: "", exited: null }, noSleep), { serial: "emulator-5556", booted: true });
+});
+
 test("findRunning does not match an emulator whose name it cannot find", () => {
   adbSays([{ serial: "emulator-5554", avd: "Pixel_9_API_37_0", booted: true, property: false, console: false }]);
   assert.equal(emulator.findRunning("adb", "Pixel_9_API_37_0"), null);

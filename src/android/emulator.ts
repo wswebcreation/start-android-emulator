@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runFile } from "../shell.ts";
+import { runFile, runFileAsync } from "../shell.ts";
 import { emulatorBinary } from "./sdk.ts";
 
 /** The emulator often has no wifi without it. */
@@ -33,14 +33,19 @@ export interface RunningEmulator {
   booted: boolean;
 }
 
+/** Where Android keeps the name of the AVD: the first from Android 12 on, the second up to Android 11. */
+const NAME_PROPERTIES = ["ro.boot.qemu.avd_name", "ro.kernel.qemu.avd_name"];
+
 /**
  * The name of the AVD an emulator runs. The system property is the reliable way: the emulator console
  * (`adb emu avd name`) needs an auth token and prints nothing when that is not in order. The console is the fallback
  * for the first moments of the boot, when the property is not there yet.
  */
 export function avdNameOf(adb: string, serial: string): string {
-  const fromProperty = runFile(adb, ["-s", serial, "shell", "getprop", "ro.boot.qemu.avd_name"]).output.trim();
-  if (fromProperty) return fromProperty;
+  for (const property of NAME_PROPERTIES) {
+    const fromProperty = runFile(adb, ["-s", serial, "shell", "getprop", property]).output.trim();
+    if (fromProperty) return fromProperty;
+  }
   // The console prints the name on the first line, followed by OK
   return runFile(adb, ["-s", serial, "emu", "avd", "name"]).output.split(/\r?\n/)[0]?.trim() ?? "";
 }
@@ -52,6 +57,22 @@ export function findRunning(adb: string, avd: string): RunningEmulator | null {
     if (avdNameOf(adb, serial) !== avd) continue;
     const booted = runFile(adb, ["-s", serial, "shell", "getprop", "sys.boot_completed"]).output.trim() === "1";
     return { serial, booted };
+  }
+  return null;
+}
+
+/**
+ * findRunning without standing still while adb answers: for the wait for the boot, where something moves on the screen
+ * in the meantime.
+ */
+export async function findRunningAsync(adb: string, avd: string): Promise<RunningEmulator | null> {
+  const ask = async (...args: string[]) => (await runFileAsync(adb, args)).output;
+  for (const [, serial = ""] of (await ask("devices")).matchAll(/^(emulator-\d+)\s+\S+/gm)) {
+    let name = "";
+    for (const property of NAME_PROPERTIES) name ||= (await ask("-s", serial, "shell", "getprop", property)).trim();
+    name ||= (await ask("-s", serial, "emu", "avd", "name")).split(/\r?\n/)[0]?.trim() ?? "";
+    if (name !== avd) continue;
+    return { serial, booted: (await ask("-s", serial, "shell", "getprop", "sys.boot_completed")).trim() === "1" };
   }
   return null;
 }
@@ -137,7 +158,7 @@ export async function waitForBoot(
       const tail = lastLines(launched.logFile);
       throw new Error(`The emulator stopped before it was ready (${why}).${tail ? `\n\n${tail}` : ""}\n\nThe full log is in ${launched.logFile}`);
     }
-    const running = findRunning(adb, avd);
+    const running = await findRunningAsync(adb, avd);
     if (running?.booted) return running;
     await sleep(intervalMs);
   }
