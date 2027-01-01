@@ -3,6 +3,7 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import { HELP } from "../src/args.ts";
 import { EXIT, main, type Deps } from "../src/flow.ts";
 import type { Inspection } from "../src/android/inspect.ts";
+import type { RunningInfo } from "../src/android/running.ts";
 import { settings } from "../src/ui.ts";
 
 const v37 = { api: "37.0", label: "Android 17 (API 37.0)" };
@@ -38,6 +39,9 @@ function fakeDeps(overrides: Partial<Deps> = {}): Partial<Deps> {
     fetchVersions: spy("fetchVersions", async () => ({ versions: [v37, v36, v29], source: "live" as const })),
     runPlan: spy("runPlan", async () => ({ ok: true, applied: [] as string[], declined: false })),
     findRunning: spy("findRunning", () => null),
+    listRunning: spy("listRunning", () => [] as RunningInfo[]),
+    stopEmulator: spy("stopEmulator", async () => true),
+    findSdk: () => "/sdk",
     launchEmulator: spy("launchEmulator", () => ({ child: {} as never, logFile: "/tmp/x.log", exited: null })),
     waitForBoot: spy("waitForBoot", async () => ({ serial: "emulator-5554", booted: true })),
     followLog: spy("followLog", () => () => {}),
@@ -391,6 +395,156 @@ test("everything we print starts at the left edge, like the questions", async ()
   await main(["Pixel_8"], fakeDeps());
   const lines = text().split("\n").filter((l) => l.trim());
   assert.ok(lines.every((l) => /^\S/.test(l)), lines.filter((l) => /^\s/.test(l)).join(" | "));
+});
+
+// ─── without a window ───────────────────────────────────────────────────────
+
+const hiddenOne: RunningInfo = { avd: "Pixel_8", serial: "emulator-5554", booted: true, pid: 111, hidden: true, coldBoot: false, dns: "1.1.1.1" };
+const shownOne: RunningInfo = { avd: "Pixel_9_Pro", serial: "emulator-5556", booted: false, pid: 222, hidden: false, coldBoot: true, dns: false };
+
+test("--hide-window starts the emulator without a window, and says how to get it back", async () => {
+  assert.equal(await main(["Pixel_8", "--hide-window"], fakeDeps()), EXIT.ok);
+  assert.deepEqual(launchedWith(), { name: "Pixel_8", wipeData: false, coldBoot: false, dns: "8.8.8.8", hideWindow: true } as never);
+  assert.match(text(), /Launching Pixel_8 \(DNS 8.8.8.8, no window\)/);
+  assert.match(text(), /Pixel_8 is ready[\s\S]*It has no window\. Show its window, or stop it, with: start-android-emulator --running/);
+  assert.equal(calls.checkbox, undefined, "an option was given, so nothing is asked");
+});
+
+test("hiding the window is one of the start options you can tick", async () => {
+  await main([], fakeDeps({ checkbox: spy("checkbox", async () => ["hide"]) }));
+  const question = calls.checkbox![0]![0] as { choices: { value: string; name: string }[] };
+  assert.match(question.choices.find((c) => c.value === "hide")!.name, /Hide the window/);
+  assert.equal((launchedWith() as { hideWindow?: boolean }).hideWindow, true);
+  assert.match(text(), /no window/);
+});
+
+test("with a window nothing is said about windows", async () => {
+  await main(["Pixel_8"], fakeDeps());
+  assert.doesNotMatch(text(), /window/);
+});
+
+test("--hide-window --no-wait also says how to get the window back", async () => {
+  await main(["Pixel_8", "--hide-window", "--no-wait"], fakeDeps());
+  assert.match(text(), /Started, the log is in[\s\S]*It has no window/);
+});
+
+test("an emulator that already runs without a window says so, you would look for it otherwise", async () => {
+  const deps = fakeDeps({ findRunning: () => ({ serial: "emulator-5554", booted: true }), listRunning: () => [hiddenOne] });
+  assert.equal(await main(["Pixel_8"], deps), EXIT.ok);
+  assert.match(text(), /Pixel_8 is already running without a window \(adb: emulator-5554\)[\s\S]*--running/);
+  assert.equal(calls.launchEmulator, undefined);
+});
+
+// ─── --running and --stop ───────────────────────────────────────────────────
+
+test("--running says when nothing is running, without looking at the setup", async () => {
+  assert.equal(await main(["--running"], fakeDeps()), EXIT.ok);
+  assert.match(text(), /No emulators are running/);
+  assert.equal(calls.inspect, undefined, "no slow look at the SDK");
+  assert.equal(calls.select, undefined);
+});
+
+test("--running lists what is running, and without a terminal that is all", async () => {
+  assert.equal(await main(["--running"], fakeDeps({ listRunning: () => [hiddenOne, shownOne], interactive: false })), EXIT.ok);
+  assert.match(text(), /2 emulators are running\n  Pixel_8 {6}adb: emulator-5554  no window\n  Pixel_9_Pro  adb: emulator-5556  window, still starting/);
+  assert.equal(calls.select, undefined);
+  assert.equal(calls.stopEmulator, undefined);
+});
+
+test("--running with one emulator asks what to do with it, and nothing is the answer that changes nothing", async () => {
+  const select = spy("select", async () => "");
+  assert.equal(await main(["--running"], fakeDeps({ listRunning: () => [hiddenOne], select })), EXIT.ok);
+  assert.equal(calls.select!.length, 1, "no question about which emulator");
+  const question = calls.select![0]![0] as { message: string; choices: { value: string }[] };
+  assert.match(question.message, /What do you want to do with Pixel_8/);
+  assert.deepEqual(question.choices.map((c) => c.value), ["show", "stop", ""]);
+  assert.equal(calls.stopEmulator, undefined);
+});
+
+test("--running can show the window of a hidden emulator: it is stopped and started again the same way, with a window", async () => {
+  const select = spy("select", async () => "show");
+  assert.equal(await main(["--running"], fakeDeps({ listRunning: () => [hiddenOne], select })), EXIT.ok);
+  assert.deepEqual(calls.stopEmulator![0], ["/sdk/platform-tools/adb", hiddenOne]);
+  assert.deepEqual(calls.launchEmulator![0], ["/sdk", { name: "Pixel_8", wipeData: false, coldBoot: false, dns: "1.1.1.1" }]);
+  assert.match(text(), /Stopped Pixel_8[\s\S]*Launching Pixel_8 \(DNS 1.1.1.1\)[\s\S]*Pixel_8 is ready/);
+  assert.doesNotMatch(text(), /It has no window/);
+});
+
+test("--running with several emulators asks which one first, and can hide the window of one that shows it", async () => {
+  const answers = ["emulator-5556", "hide"];
+  const select = spy("select", async () => answers.shift()!);
+  assert.equal(await main(["--running"], fakeDeps({ listRunning: () => [hiddenOne, shownOne], select })), EXIT.ok);
+  const [which, what] = calls.select!.map((c) => c[0] as { choices: { value: string; name: string }[] });
+  assert.deepEqual(which!.choices.map((c) => c.value), ["emulator-5554", "emulator-5556", ""]);
+  assert.deepEqual(what!.choices.map((c) => c.value), ["hide", "stop", ""]);
+  assert.match(what!.choices[0]!.name, /cold boot/, "it was started without a snapshot, so where it is now is not kept");
+  assert.deepEqual(calls.launchEmulator![0], ["/sdk", { name: "Pixel_9_Pro", wipeData: false, coldBoot: true, dns: false, hideWindow: true }]);
+  assert.match(text(), /It has no window/);
+});
+
+test("--running leaves everything alone when no emulator is picked", async () => {
+  assert.equal(await main(["--running"], fakeDeps({ listRunning: () => [hiddenOne, shownOne], select: spy("select", async () => "") })), EXIT.ok);
+  assert.equal(calls.select!.length, 1);
+  assert.equal(calls.stopEmulator, undefined);
+});
+
+test("--running can stop an emulator, and an emulator we know little about can only be stopped", async () => {
+  const stranger: RunningInfo = { avd: "Other", serial: "emulator-5558", booted: true, coldBoot: false, dns: false };
+  const select = spy("select", async () => "stop");
+  assert.equal(await main(["--running"], fakeDeps({ listRunning: () => [stranger], select })), EXIT.ok);
+  assert.deepEqual((calls.select![0]![0] as { choices: { value: string }[] }).choices.map((c) => c.value), ["stop", ""]);
+  assert.match(text(), /Other  adb: emulator-5558$/m);
+  assert.match(text(), /Stopped Other/);
+  assert.equal(calls.launchEmulator, undefined);
+});
+
+test("an emulator that does not stop is not started a second time", async () => {
+  const deps = fakeDeps({ listRunning: () => [hiddenOne], select: async () => "show", stopEmulator: spy("stopEmulator", async () => false) });
+  assert.equal(await main(["--running"], deps), EXIT.failed);
+  assert.match(text(), /Pixel_8 did not stop, it is process 111/);
+  assert.equal(calls.launchEmulator, undefined);
+});
+
+test("--stop stops the named emulators without asking, and one that is not running is fine", async () => {
+  assert.equal(await main(["--stop", "Pixel_8", "--stop", "Nope"], fakeDeps({ listRunning: () => [hiddenOne, shownOne] })), EXIT.ok);
+  assert.deepEqual(calls.stopEmulator, [["/sdk/platform-tools/adb", hiddenOne]]);
+  assert.match(text(), /Stopped Pixel_8[\s\S]*Nope is not running/);
+  assert.equal(calls.inspect, undefined);
+  assert.equal(calls.checkbox, undefined);
+});
+
+test("--stop fails when an emulator does not stop", async () => {
+  assert.equal(await main(["--stop", "Pixel_8"], fakeDeps({ listRunning: () => [hiddenOne], stopEmulator: async () => false })), EXIT.failed);
+});
+
+test("--stop --dry-run only says what it would stop", async () => {
+  assert.equal(await main(["--stop", "Pixel_8", "--dry-run"], fakeDeps({ listRunning: () => [hiddenOne] })), EXIT.ok);
+  assert.match(text(), /would stop Pixel_8 \(emulator-5554\)/);
+  assert.equal(calls.stopEmulator, undefined);
+});
+
+test("--stop without a name lets you pick from what is running, --yes stops them all", async () => {
+  const checkbox = spy("checkbox", async () => ["Pixel_9_Pro"]);
+  assert.equal(await main(["--stop"], fakeDeps({ listRunning: () => [hiddenOne, shownOne], checkbox })), EXIT.ok);
+  const question = calls.checkbox![0]![0] as { choices: { value: string; name: string }[] };
+  assert.deepEqual(question.choices.map((c) => c.value), ["Pixel_8", "Pixel_9_Pro"]);
+  assert.match(question.choices[0]!.name.replace(/\x1b\[[0-9;]*m/g, ""), /Pixel_8 \(emulator-5554, no window\)/);
+  assert.deepEqual(calls.stopEmulator!.map((c) => (c[1] as RunningInfo).avd), ["Pixel_9_Pro"]);
+
+  delete calls.stopEmulator;
+  assert.equal(await main(["--stop", "--yes"], fakeDeps({ listRunning: () => [hiddenOne, shownOne], interactive: false })), EXIT.ok);
+  assert.deepEqual(calls.stopEmulator!.map((c) => (c[1] as RunningInfo).avd), ["Pixel_8", "Pixel_9_Pro"]);
+});
+
+test("--stop without a name: nothing picked stops nothing, nothing running is fine, no terminal is a usage error", async () => {
+  assert.equal(await main(["--stop"], fakeDeps({ listRunning: () => [hiddenOne] })), EXIT.ok);
+  assert.match(text(), /Nothing stopped/);
+  output = [];
+  assert.equal(await main(["--stop"], fakeDeps({ interactive: false })), EXIT.ok);
+  assert.match(text(), /No emulators are running/);
+  assert.equal(await main(["--stop"], fakeDeps({ listRunning: () => [hiddenOne], interactive: false })), EXIT.usage);
+  assert.match(text(), /--stop <name>, or add --yes/);
+  assert.equal(calls.stopEmulator, undefined);
 });
 
 // ─── --delete ───────────────────────────────────────────────────────────────

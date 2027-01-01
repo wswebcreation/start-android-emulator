@@ -2,9 +2,10 @@ import { checkbox, confirm, input, select } from "@inquirer/prompts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HELP, UsageError, hasStartOptions, parseOptions, type Options } from "./args.ts";
-import { DEFAULT_DNS, findRunning, followLog, launchEmulator, waitForBoot } from "./android/emulator.ts";
+import { DEFAULT_DNS, findRunning, followLog, launchEmulator, waitForBoot, type StartOptions } from "./android/emulator.ts";
+import { type RunningInfo, listRunning, restartOptions, stopEmulator } from "./android/running.ts";
 import { type Inspection, inspect } from "./android/inspect.ts";
-import { acceptLicenses, adbBinary, installPackages, listInstalledPackages, listUpdates, packageFolder, sdkManagerMessages, uninstallPackage } from "./android/sdk.ts";
+import { acceptLicenses, adbBinary, defaultSdkPath, detectSdkPath, installPackages, listInstalledPackages, listUpdates, packageFolder, sdkManagerMessages, uninstallPackage } from "./android/sdk.ts";
 import { splitUpdates, unusedPackages } from "./android/maintain.ts";
 import { DEFAULT_DEVICE, avdImage, deleteAvd, type DeviceProfile } from "./android/avd.ts";
 import { defaultTarget, namedTarget, planAndroid } from "./android/setup.ts";
@@ -25,6 +26,10 @@ export const realDeps = {
   planAndroid,
   runPlan,
   findRunning,
+  listRunning,
+  stopEmulator,
+  /** Where the SDK is, without looking at anything else: enough to find adb */
+  findSdk: () => detectSdkPath() ?? defaultSdkPath(),
   startSpinner,
   launchEmulator,
   waitForBoot,
@@ -97,6 +102,9 @@ const print = (text: string) => {
 async function run(opts: Options, deps: Deps): Promise<number> {
   deps.printBanner(packageVersion());
   deps.printAbout();
+
+  // What is running does not depend on what is installed, so this answers without the slow look at the SDK
+  if (opts.running || opts.stop.length > 0) return runningEmulators(opts, deps);
 
   let state = await busy(deps, lookingText(opts), deps.inspect);
   if (opts.delete.length > 0) return deleteEmulators(opts, state, deps);
@@ -324,6 +332,98 @@ async function deleteEmulators(opts: Options, state: Inspection, deps: Deps): Pr
   return allDeleted ? EXIT.ok : EXIT.failed;
 }
 
+const RUNNING_HINT = "Show its window, or stop it, with: start-android-emulator --running";
+const HIDDEN_HINT = `It has no window. ${RUNNING_HINT}`;
+const plural = (count: number, one: string, more: string) => (count === 1 ? one : more);
+
+/** --running and --stop: what is running now, and showing, hiding or stopping it. */
+async function runningEmulators(opts: Options, deps: Deps): Promise<number> {
+  const sdk = deps.findSdk();
+  const adb = deps.adbBinary(sdk);
+  const running = deps.listRunning(adb);
+  if (opts.stop.length > 0) return stopEmulators(opts, running, adb, deps);
+
+  if (running.length === 0) {
+    ok("No emulators are running");
+    return EXIT.ok;
+  }
+  ok(`${running.length} ${plural(running.length, "emulator is", "emulators are")} running`);
+  const width = Math.max(...running.map((entry) => entry.avd.length));
+  for (const entry of running) {
+    const window = entry.hidden === undefined ? "" : entry.hidden ? "no window" : "window";
+    console.log(`  ${bold(entry.avd.padEnd(width))}  ${dim(`adb: ${entry.serial}`)}  ${[window, entry.booted ? "" : "still starting"].filter(Boolean).join(", ")}`.trimEnd());
+  }
+  if (!deps.interactive || opts.yes) return EXIT.ok;
+
+  console.log();
+  let entry = running[0]!;
+  if (running.length > 1) {
+    const serial = await deps.select({
+      message: "Which emulator do you want to show, hide or stop?",
+      choices: [...running.map((e) => ({ value: e.serial, name: `${e.avd} ${dim(`(${e.serial})`)}` })), { value: "", name: "None, leave them running" }],
+    });
+    const picked = running.find((e) => e.serial === serial);
+    if (!picked) return EXIT.ok;
+    entry = picked;
+  }
+
+  // Its window cannot be shown or hidden while it runs, so it is started again: stopping saves the state, starting loads it
+  const kept = entry.coldBoot ? "it was started with a cold boot, so it boots again" : "where it is now is kept";
+  const action = await deps.select({
+    message: `What do you want to do with ${entry.avd}?`,
+    choices: [
+      ...(entry.hidden === true ? [{ value: "show", name: `Show its window ${dim(`(restarts it, ${kept})`)}` }] : []),
+      ...(entry.hidden === false ? [{ value: "hide", name: `Hide its window ${dim(`(restarts it, ${kept})`)}` }] : []),
+      { value: "stop", name: "Stop it" },
+      { value: "", name: "Nothing, leave it running" },
+    ],
+  });
+  if (action === "") return EXIT.ok;
+  if (!(await stopOne(entry, adb, deps))) return EXIT.failed;
+  if (action === "stop") return EXIT.ok;
+  if (!adb) {
+    fail(`adb was not found in ${sdk}, so ${entry.avd} is stopped but cannot be started again. Run start-android-emulator --setup to install the platform tools.`);
+    return EXIT.failed;
+  }
+  return boot(deps, sdk, adb, restartOptions(entry, action === "hide"));
+}
+
+async function stopOne(entry: RunningInfo, adb: string | null, deps: Deps): Promise<boolean> {
+  const stopped = await busy(deps, `Stopping ${entry.avd}...`, () => deps.stopEmulator(adb, entry));
+  if (stopped) ok(`Stopped ${entry.avd}`);
+  else fail(`${entry.avd} did not stop${entry.pid ? `, it is process ${entry.pid}` : ""}`);
+  return stopped;
+}
+
+/** --stop: stop the named emulators, or the ones picked from the list. One that is not running is fine, so a script can always clean up. */
+async function stopEmulators(opts: Options, running: RunningInfo[], adb: string | null, deps: Deps): Promise<number> {
+  let names = [...new Set(opts.stop)];
+  if (names[0] === "") {
+    if (running.length === 0) {
+      ok("No emulators are running");
+      return EXIT.ok;
+    }
+    if (opts.yes) names = running.map((entry) => entry.avd);
+    else if (!deps.interactive) throw new UsageError("--stop without a name asks which emulators, and there is no terminal to ask in. Give the names: --stop <name>, or add --yes to stop them all.");
+    else names = await deps.checkbox({ message: "Which emulators do you want to stop? (space to select, enter to continue)", choices: running.map((entry) => ({ value: entry.avd, name: `${entry.avd} ${dim(`(${entry.serial}${entry.hidden ? ", no window" : ""})`)}` })) });
+    if (names.length === 0) {
+      console.log("Nothing stopped.");
+      return EXIT.ok;
+    }
+  }
+
+  let allStopped = true;
+  for (const name of names) {
+    const entries = running.filter((entry) => entry.avd === name);
+    if (entries.length === 0) info(`${name} is not running`);
+    for (const entry of entries) {
+      if (opts.dryRun) info(`would stop ${name} (${entry.serial})`);
+      else if (!(await stopOne(entry, adb, deps))) allStopped = false;
+    }
+  }
+  return allStopped ? EXIT.ok : EXIT.failed;
+}
+
 const deviceFor = ({ device, skin }: Options): DeviceProfile => ({
   profile: device ?? DEFAULT_DEVICE.profile,
   skin: skin ?? device ?? DEFAULT_DEVICE.skin,
@@ -394,11 +494,12 @@ async function start(opts: Options, state: Inspection, deps: Deps): Promise<numb
 
   // Asking is for people who type no options and no name, anyone else knows what they want
   const ask = deps.interactive && !opts.yes && !opts.emulator && !hasStartOptions(opts);
-  const chosen = ask ? await askOptions(config.dns === false, deps) : { wipeData: false, coldBoot: false, verbose: false, noDns: false };
+  const chosen = ask ? await askOptions(config.dns === false, deps) : { wipeData: false, coldBoot: false, hideWindow: false, verbose: false, noDns: false };
   // When the question was asked its answer counts, otherwise a saved "no DNS" could never be undone
   const savedDns = ask && config.dns === false ? undefined : config.dns;
   const dns = chosen.noDns ? false : opts.dns ?? savedDns ?? DEFAULT_DNS;
-  const startOptions = { name, wipeData: opts.wipeData || chosen.wipeData, coldBoot: opts.coldBoot || chosen.coldBoot, dns };
+  const hideWindow = opts.hideWindow || chosen.hideWindow;
+  const startOptions: StartOptions = { name, wipeData: opts.wipeData || chosen.wipeData, coldBoot: opts.coldBoot || chosen.coldBoot, dns, ...(hideWindow ? { hideWindow } : {}) };
   const verbose = opts.verbose || chosen.verbose;
 
   deps.writeConfig({ lastEmulator: name, ...(ask ? { dns: chosen.noDns ? false : savedDns } : {}) });
@@ -411,16 +512,25 @@ async function start(opts: Options, state: Inspection, deps: Deps): Promise<numb
 
   const running = deps.findRunning(adb, name);
   if (running?.booted) {
-    ok(`${name} is already running ${dim(`(adb: ${running.serial})`)}`);
+    // Someone who starts an emulator and sees nothing appear needs to know why
+    const hidden = deps.listRunning(adb).find((entry) => entry.serial === running.serial)?.hidden === true;
+    ok(`${name} is already running${hidden ? " without a window" : ""} ${dim(`(adb: ${running.serial})`)}`);
+    if (hidden) info(RUNNING_HINT);
     return EXIT.ok;
   }
+  return boot(deps, state.sdk, adb, startOptions, { starting: Boolean(running), wait: opts.wait, verbose });
+}
 
-  const dnsText = dns ? ` (DNS ${dns})` : "";
+/** Start the emulator (unless it is `starting` already) and wait until it has booted. */
+async function boot(deps: Deps, sdk: string, adb: string, startOptions: StartOptions, { starting = false, wait = true, verbose = false } = {}): Promise<number> {
+  const { name, dns, hideWindow } = startOptions;
+  const details = [dns ? `DNS ${dns}` : "", hideWindow ? "no window" : ""].filter(Boolean).join(", ");
   try {
-    const launched = running ? null : deps.launchEmulator(state.sdk, startOptions);
-    console.log(cyan(`${running ? "Waiting for" : "Launching"} ${name}${dnsText}...`));
-    if (!opts.wait) {
+    const launched = starting ? null : deps.launchEmulator(sdk, startOptions);
+    console.log(cyan(`${starting ? "Waiting for" : "Launching"} ${name}${details ? ` (${details})` : ""}...`));
+    if (!wait) {
       info(launched ? `Started, the log is in ${launched.logFile}` : "It is already starting.");
+      if (launched && hideWindow) info(HIDDEN_HINT);
       return EXIT.ok;
     }
 
@@ -435,6 +545,7 @@ async function start(opts: Options, state: Inspection, deps: Deps): Promise<numb
       stopLog?.();
     }
     ok(`${name} is ready ${dim(`(adb: ${booted.serial})`)}`);
+    if (launched && hideWindow) info(HIDDEN_HINT);
     return EXIT.ok;
   } catch (e) {
     fail((e as Error).message);
@@ -474,9 +585,10 @@ async function askOptions(dnsOff: boolean, deps: Deps) {
     choices: [
       { value: "wipe", name: "Wipe data" },
       { value: "cold", name: "Cold boot (no snapshot)" },
+      { value: "hide", name: "Hide the window (it runs in the background, show or stop it with --running)" },
       { value: "verbose", name: "Log boot output" },
       { value: "nodns", name: `Don't override DNS (use the DNS of this computer)`, checked: dnsOff },
     ],
   });
-  return { wipeData: picked.includes("wipe"), coldBoot: picked.includes("cold"), verbose: picked.includes("verbose"), noDns: picked.includes("nodns") };
+  return { wipeData: picked.includes("wipe"), coldBoot: picked.includes("cold"), hideWindow: picked.includes("hide"), verbose: picked.includes("verbose"), noDns: picked.includes("nodns") };
 }

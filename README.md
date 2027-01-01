@@ -7,7 +7,7 @@ npm install -g start-android-emulator
 start-android-emulator
 ```
 
-Requires Node.js 24 or newer. Works on macOS, Linux and Windows.
+Requires Node.js 24.15 or newer. Works on macOS, Linux and Windows.
 
 ## What can it do?
 
@@ -15,12 +15,52 @@ Requires Node.js 24 or newer. Works on macOS, Linux and Windows.
 | --- | --- |
 | `start-android-emulator` | Pick an emulator from the list, and start it |
 | `start-android-emulator Pixel_9_API_37_0` | Start an emulator by name |
+| `start-android-emulator Pixel_9_API_37_0 --hide-window` | Start an emulator without a window, see [below](#without-a-window) |
+| `start-android-emulator --running` | See which emulators are running, show or hide their window, or stop them, see [below](#what-is-running) |
+| `start-android-emulator --stop Pixel_9_API_37_0` | Stop a running emulator |
 | `start-android-emulator --check` | See what is set up and what is missing, and which emulators exist |
 | `start-android-emulator --setup` | Install what is missing |
 | `start-android-emulator --create "Pixel_API_{api}"` | Create an emulator with your own name, see [below](#several-emulators-with-your-own-names) |
 | `start-android-emulator --delete Pixel_API_37_0` | Delete an emulator, see [below](#deleting-emulators) |
 
 It waits until the emulator has booted, remembers the one you used last, and leaves the emulator running when the command ends.
+
+### Without a window
+
+```
+start-android-emulator Pixel_9_API_37_0 --hide-window
+```
+
+The emulator runs in the background, without a window of its own (`-qt-hide-window`). Everything else works as usual, so it is what you want for tests that only talk to it through adb or Appium. When you start without options, "Hide the window" is one of the start options you can tick. The command tells you the emulator has no window and how to get it back.
+
+### What is running
+
+```
+start-android-emulator --running
+```
+
+Lists every emulator that is running, also the ones without a window and the ones that Android Studio or another tool started, with its adb serial and whether it has a window:
+
+```
+✔ 2 emulators are running
+  Pixel_9_API_37_0  adb: emulator-5554  no window
+  Pixel_8           adb: emulator-5556  window
+```
+
+In a terminal you then pick one and choose what to do with it:
+
+- **Show its window** (or **hide** it): an emulator cannot show or hide its window while it runs, so it is stopped and started again the same way. Stopping saves where it is and starting loads that again, so you are back where you were in a few seconds. Only an emulator that was started with a cold boot boots again.
+- **Stop it**
+- **Nothing**, it keeps running
+
+Without a terminal, or with `--yes`, it only lists. To stop emulators from a script:
+
+```
+start-android-emulator --stop Pixel_9_API_37_0 --stop Pixel_8
+start-android-emulator --stop --yes
+```
+
+Each `--stop` stops one emulator by name, without a question, and waits until it is gone. An emulator that is not running is fine, so a script can always clean up. `--stop` on its own lets you pick from the running emulators, with `--yes` it stops them all, and `--dry-run` only shows what would be stopped. The emulator is asked to stop, so it saves its state for the next start. Only when it does not react it is ended.
 
 ### Pick the version, device and name from a list
 
@@ -84,8 +124,15 @@ Start options
   --cold-boot        Start without using or saving a snapshot
   --dns <ip>         DNS server for the emulator (default: 8.8.8.8, needed when the emulator has no wifi)
   --no-dns           Use the DNS of your computer
+  --hide-window      Start without a window: the emulator runs in the background, for tests that only need adb.
+                     Show its window later, or stop it, with --running
   --verbose          Show the output of the emulator while it boots
   --no-wait          Start the emulator and return, without waiting for it to boot
+
+Running emulators
+  --running          Show the emulators that are running, then show or hide the window of one, or stop it
+  --stop [name]      Stop the running emulator with this name, repeat it for more.
+                     Without a name you pick the emulators to stop from a list (with --yes: all of them)
 
 Setup
   --setup            Show the setup plan, also when nothing is missing
@@ -120,6 +167,10 @@ Examples
     start-android-emulator --create "Test_1_API_{api}" --create "Test_2_API_{api}" --api 36 --device pixel_9 --skin pixel_10 --yes
   See what would happen without changing anything:
     start-android-emulator --create "Pixel_API_{api}" --dry-run
+  Start an emulator without a window, see what is running and stop it again:
+    start-android-emulator Pixel_API_37_0 --hide-window
+    start-android-emulator --running
+    start-android-emulator --stop Pixel_API_37_0
   Keep the SDK up to date, and remove what no emulator needs:
     start-android-emulator --update
     start-android-emulator --prune

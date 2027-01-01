@@ -7,6 +7,7 @@ test("without arguments everything is off, and we wait for the boot", () => {
     emulator: undefined,
     wipeData: false,
     coldBoot: false,
+    hideWindow: false,
     verbose: false,
     debug: false,
     dns: undefined,
@@ -18,6 +19,8 @@ test("without arguments everything is off, and we wait for the boot", () => {
     api: undefined,
     create: [],
     delete: [],
+    running: false,
+    stop: [],
     update: false,
     prune: false,
     device: undefined,
@@ -103,4 +106,23 @@ test("--update and --prune maintain the SDK and cannot be mixed with creating, d
   assert.throws(() => parseOptions(["--update", "--create", "A"]), /cannot be combined/);
   assert.throws(() => parseOptions(["--prune", "--delete", "A"]), /cannot be combined/);
   assert.throws(() => parseOptions(["Pixel", "--update"]), /cannot be combined/);
+});
+
+test("--hide-window is a start option, so nothing is asked", () => {
+  assert.equal(parseOptions(["--hide-window"]).hideWindow, true);
+  assert.equal(hasStartOptions(parseOptions(["--hide-window"])), true);
+});
+
+test("--running and --stop are about what is running, not about starting or setting up", () => {
+  assert.equal(parseOptions(["--running"]).running, true);
+  assert.deepEqual(parseOptions(["--stop", "A", "--stop", "B"]).stop, ["A", "B"]);
+  assert.deepEqual(parseOptions(["--stop"]).stop, [""], "without a name you pick from a list");
+  assert.deepEqual(parseOptions(["--stop", "--yes"]).stop, [""]);
+  assert.throws(() => parseOptions(["--stop", "--stop", "A"]), /on its own/);
+  assert.throws(() => parseOptions(["--stop", "no good"]), /not a valid emulator name/);
+  assert.throws(() => parseOptions(["--running", "--stop", "A"]), /either --running or --stop/);
+  for (const other of [["Pixel"], ["--create", "A"], ["--delete", "A"], ["--update"], ["--prune"], ["--setup"], ["--check"]]) {
+    assert.throws(() => parseOptions(["--running", ...other]), /cannot be combined/, other.join(" "));
+    assert.throws(() => parseOptions(["--stop", "A", ...other]), /cannot be combined/, other.join(" "));
+  }
 });

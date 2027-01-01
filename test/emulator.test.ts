@@ -51,6 +51,7 @@ test("the emulator starts with the DNS server by default, and only wipes or cold
   assert.deepEqual(emulator.emulatorArgs({ ...options, wipeData: true, coldBoot: true, dns: "1.1.1.1" }), [
     "-avd", "Pixel_9_API_37_0", "-wipe-data", "-no-snapshot", "-dns-server", "1.1.1.1",
   ]);
+  assert.deepEqual(emulator.emulatorArgs({ ...options, hideWindow: true }), ["-avd", "Pixel_9_API_37_0", "-qt-hide-window", "-dns-server", "8.8.8.8"]);
   assert.equal(emulator.DEFAULT_DNS, "8.8.8.8");
 });
 

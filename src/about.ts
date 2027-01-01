@@ -7,6 +7,7 @@ export const COMMANDS: [command: string, what: string][] = [
   ["start-android-emulator --setup", "Install what is missing"],
   ["start-android-emulator --create [name]", "Create an emulator, see --help"],
   ["start-android-emulator --delete [name]", "Delete an emulator"],
+  ["start-android-emulator --running", "See the running emulators, show or stop them"],
   ["start-android-emulator --update", "Update the SDK packages in use"],
   ["start-android-emulator --prune", "Remove SDK packages no emulator uses"],
   ["start-android-emulator --debug", "Something fails? Add --debug to log every command"],

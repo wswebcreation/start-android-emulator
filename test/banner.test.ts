@@ -104,8 +104,8 @@ test("under the banner it says what the tool does, the commands to try, and wher
   assert.match(text, /  start-android-emulator --help\s+All options\n$/);
 });
 
-test("it is short: the intro, eight commands and the pointer", () => {
-  assert.ok(aboutLines("none").filter((line) => line.trim()).length <= 11);
+test("it is short: the intro, nine commands and the pointer", () => {
+  assert.ok(aboutLines("none").filter((line) => line.trim()).length <= 12);
   assert.ok(aboutLines("none").every((line) => line.length <= 100));
 });
 

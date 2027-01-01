@@ -14,13 +14,16 @@ export interface StartOptions {
   coldBoot: boolean;
   /** The DNS server, false to use the one of the computer */
   dns: string | false;
+  /** Start without a window. The window exists but is hidden, so everything else works as usual. */
+  hideWindow?: boolean;
 }
 
-export function emulatorArgs({ name, wipeData, coldBoot, dns }: StartOptions): string[] {
+export function emulatorArgs({ name, wipeData, coldBoot, dns, hideWindow }: StartOptions): string[] {
   return [
     "-avd", name,
     ...(wipeData ? ["-wipe-data"] : []),
     ...(coldBoot ? ["-no-snapshot"] : []),
+    ...(hideWindow ? ["-qt-hide-window"] : []),
     ...(dns ? ["-dns-server", dns] : []),
   ];
 }
@@ -35,7 +38,7 @@ export interface RunningEmulator {
  * (`adb emu avd name`) needs an auth token and prints nothing when that is not in order. The console is the fallback
  * for the first moments of the boot, when the property is not there yet.
  */
-function avdNameOf(adb: string, serial: string): string {
+export function avdNameOf(adb: string, serial: string): string {
   const fromProperty = runFile(adb, ["-s", serial, "shell", "getprop", "ro.boot.qemu.avd_name"]).output.trim();
   if (fromProperty) return fromProperty;
   // The console prints the name on the first line, followed by OK
